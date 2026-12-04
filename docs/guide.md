@@ -945,8 +945,8 @@ back, while the UI here stays responsive. Tick **Run on remote server** and clic
    phidler + photonfdtd on the remote if they aren't there yet (a one-time step,
    streamed into the log; see [the backend-only install](#what-goes-on-the-remote)), detects the remote's hardware and installs the ideal
    accelerator, verifies, and saves. Click it again any time; it only reinstalls
-   when needed (or when you tick **Force reinstall**, e.g. after updating a
-   package).
+   when needed: when the remote's phidler is a different version from this
+   app (after you update the app, say), or when you tick **Force reinstall**.
 
 The install location is derived for you (a managed venv under `~/phidler-remote`);
 open **Advanced** only if you want to install into a specific directory or an

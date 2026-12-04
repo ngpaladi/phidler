@@ -314,7 +314,9 @@ def probe_remote(cfg: RemoteConfig) -> tuple[str, str]:
     """Readiness probe: can the remote python import phidler + photonfdtd?
 
     Returns ``(state, message)``, ``state`` being ``"ready"``,
-    ``"not_ready"`` (connected, but the imports fail: install needed) or
+    ``"not_ready"`` (connected, but the imports fail: install needed),
+    ``"outdated"`` (the remote's phidler is another version than this app:
+    reinstall needed, since the two exchange run settings and results) or
     ``"unreachable"`` (no connection: installing can't help). A dropped or
     timed-out connection is tried once more before it counts as unreachable,
     since a jump host can drop a single connection. Never raises."""
@@ -338,6 +340,7 @@ def probe_remote(cfg: RemoteConfig) -> tuple[str, str]:
         "    except Exception:\n"
         "        pass\n"
         "print('ok')\n"
+        "print('version %s' % getattr(phidler, '__version__', 'unknown'))\n"
         "print('backends numba=%s jax=%s jax_gpu=%s cupy=%s'"
         " % (_has('numba'), _has('jax'), jax_gpu, _has('cupy')))\n"
     )
@@ -355,15 +358,28 @@ def probe_remote(cfg: RemoteConfig) -> tuple[str, str]:
             continue
         break
     if proc.returncode == 0 and "ok" in (proc.stdout or ""):
+        from . import __version__
+
         msg = f"Connected to '{cfg.alias}': phidler and photonfdtd import successfully."
         backends = _summarize_remote_backends(proc.stdout or "")
         if backends:
             msg += "\n" + backends
+        remote_version = _remote_version(proc.stdout or "")
+        if remote_version is not None and remote_version != __version__:
+            return "outdated", (f"{msg}\nThe remote has phidler {remote_version}; this app is "
+                                f"{__version__}. Set up again to install the matching version.")
         return "ready", msg
     if proc.returncode == _SSH_CONNECTION_FAILED:
         return "unreachable", (f"Couldn't connect to '{cfg.alias}': "
                                f"{_remote_error(proc) or 'ssh connection failed'}")
     return "not_ready", _remote_error(proc) or "Remote import check failed."
+
+
+def _remote_version(stdout: str) -> str | None:
+    """The phidler version the probe printed, or None from a remote too old
+    to say (it is then left alone rather than reinstalled on a guess)."""
+    line = next((ln for ln in stdout.splitlines() if ln.startswith("version ")), None)
+    return line.split(None, 1)[1].strip() if line else None
 
 
 def check_remote(cfg: RemoteConfig) -> tuple[bool, str]:
@@ -458,9 +474,14 @@ def run_on_remote(
             local_out = tmp / "result.npz"
             pull = _scp(f"{cfg.alias}:{remote_dir}/result.npz", str(local_out))
             if pull.returncode != 0 or not local_out.exists():
-                raise RuntimeError(
-                    "Remote run produced no result. " + (_remote_error(pull) or _remote_error(proc))
-                )
+                # The copy's own error when it failed; otherwise the copy
+                # "succeeded" without a file, and the last thing the run
+                # printed is the best clue to why it wrote none.
+                if pull.returncode != 0:
+                    reason = _remote_error(pull)
+                else:
+                    reason = tail[-1].strip() if tail else "the run finished without writing one"
+                raise RuntimeError(f"Remote run produced no result: {reason}")
 
             sim_stub, result_stub = load_result_npz(local_out)
             return sim_stub, result_stub, elapsed

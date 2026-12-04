@@ -942,8 +942,9 @@ class _RemoteOpWorker(QObject):
                 ok, msg = check_remote(self.cfg)
                 self.line.emit(msg)
             elif self.op == "setup":
-                # One click: probe first; install only if the remote isn't ready
-                # (or the user forced a reinstall); then confirm and report the
+                # One click: probe first; install only if the remote isn't ready,
+                # has another phidler version than this app, or the user forced
+                # a reinstall; then confirm and report the
                 # available accelerators. This folds the old test→deploy→save
                 # dance into a single action.
                 self.line.emit(f"Checking '{self.cfg.alias}' …")
@@ -960,6 +961,7 @@ class _RemoteOpWorker(QObject):
                 else:
                     self.line.emit(
                         "Reinstalling on the remote …" if self.force
+                        else "Updating the remote to this app's version …" if state == "outdated"
                         else "Not ready yet — installing phidler + photonfdtd (one-time, may take a while) …"
                     )
                     ok = deploy_to_remote(self.cfg, self.line.emit)
