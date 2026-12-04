@@ -22,15 +22,21 @@ def _tiny_document() -> LayoutDocument:
 # solve in a fresh process pays a one-time compile (JAX/XLA for FDTD) on top of
 # the solve itself — well over the old 6 s ceiling on a cold cache. The predicate returns as soon as the
 # thread finishes, so already-fast solves don't wait the full budget.
-def _pump_until(predicate, max_iters: int = 1000, sleep_s: float = 0.02) -> bool:
+def _pump_until(predicate, timeout_s: float = 120.0, sleep_s: float = 0.02) -> bool:
+    """Runs the event loop until ``predicate`` holds. The limit is wall-clock
+    and generous: the first solve in a process compiles its JAX kernels, which
+    alone takes 15-20 s on some machines, and a pass returns as soon as the
+    work is done."""
     import time
 
-    for _ in range(max_iters):
+    deadline = time.monotonic() + timeout_s
+    while True:
         QCoreApplication.processEvents()
-        time.sleep(sleep_s)
         if predicate():
             return True
-    return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(sleep_s)
 
 
 # -- construction ---------------------------------------------------------- #
