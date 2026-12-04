@@ -9,6 +9,27 @@ from .model.document import LayoutDocument
 WAVEGUIDE_NAME = "WAVEGUIDE"
 
 
+
+def _port_expr(document, var: str, inst_id: int, port_name: str) -> str:
+    """``var.ports[...]`` for a route end. An element of an array other than
+    the first is addressed the way gdsfactory indexes an array reference's
+    ports: ``ports[name, column, row]``."""
+    inst = document.instances[inst_id]
+    if inst.array.is_array:
+        import gdsfactory as gf
+
+        from .model.placed_instance import split_array_port_name
+
+        base = gf.get_component(inst.component_spec, **inst.kwargs)
+        try:
+            name, column, row = split_array_port_name(port_name, [p.name for p in base.ports])
+        except KeyError:
+            name, column, row = port_name, 0, 0
+        if (column, row) != (0, 0):
+            return f"{var}.ports[{name!r}, {column!r}, {row!r}]"
+    return f"{var}.ports[{port_name!r}]"
+
+
 def export_python_script(document: LayoutDocument, path: str) -> str:
     """Generates a standalone Python script that recreates this layout via
     direct gdsfactory calls — for keeping the design as reviewable,
@@ -113,8 +134,8 @@ def export_python_script(document: LayoutDocument, path: str) -> str:
             if a_var is None or b_var is None:
                 lines.append(f"# skipped route #{route.id}: an endpoint instance no longer exists")
                 continue
-            a_port = f"{a_var}.ports[{route.port_name_a!r}]"
-            b_port = f"{b_var}.ports[{route.port_name_b!r}]"
+            a_port = _port_expr(document, a_var, route.instance_id_a, route.port_name_a)
+            b_port = _port_expr(document, b_var, route.instance_id_b, route.port_name_b)
             if route.diagonal:
                 # Direct all-angle (diagonal) route — same router this app uses.
                 lines.append(

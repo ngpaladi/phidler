@@ -190,3 +190,65 @@ def test_get_bbox_extent_reports_component_size(qapp):
     w, h = doc.get_bbox_extent_for_instance(inst.id)
     assert math.isclose(w, 10.0, abs_tol=1e-6)
     assert math.isclose(h, 0.5, abs_tol=1e-6)
+
+
+def test_every_element_of_an_array_has_its_ports(qapp):
+    """Each element can be routed to: the first under the plain port names,
+    the others as <port>_<column>_<row>, where they sit in the array."""
+    doc = LayoutDocument()
+    arrayed = doc.add_instance(
+        "mmi1x2", {}, array=ArraySpec(columns=2, rows=3, column_pitch=100.0, row_pitch=50.0)
+    )
+    ports = {name: (x, y) for name, x, y, _o, _w in doc.get_ports_for_instance(arrayed.id)}
+    assert len(ports) == 3 * 2 * 3
+    x0, y0 = ports["o1"]
+    assert ports["o1_1_2"] == (x0 + 100.0, y0 + 2 * 50.0)
+    assert ports["o3_0_1"] == (ports["o3"][0], ports["o3"][1] + 50.0)
+
+    feed = doc.add_instance("straight", {"length": 5.0}, x=-60.0, y=100.0)
+    route = doc.add_route(feed.id, "o2", arrayed.id, "o1_0_2", "strip")
+    assert route.id in doc.routes
+
+
+def test_a_route_to_an_array_element_round_trips_through_python_script(qapp, tmp_path):
+    doc = LayoutDocument()
+    scene = LayoutScene(doc)
+    arrayed = doc.add_instance(
+        "mmi1x2", {}, array=ArraySpec(columns=1, rows=3, column_pitch=100.0, row_pitch=50.0)
+    )
+    feed = doc.add_instance("straight", {"length": 5.0}, x=-60.0, y=100.0)
+    doc.add_route(feed.id, "o2", arrayed.id, "o1_0_2", "strip")
+    script = tmp_path / "design.py"
+    export_python_script(doc, str(script))
+    assert ".ports['o1', 0, 2]" in script.read_text()
+
+    doc2 = LayoutDocument()
+    load_python_script(str(script), doc2, LayoutScene(doc2))
+    (route,) = doc2.routes.values()
+    assert {route.port_name_a, route.port_name_b} == {"o2", "o1_0_2"}
+    del scene
+
+
+def test_the_circuit_sees_each_element_of_an_array(qapp):
+    import pytest
+
+    from phidler import chip_circuit as cc
+
+    if not cc.AVAILABLE:
+        pytest.skip(cc.UNAVAILABLE_REASON)
+    doc = LayoutDocument()
+    arrayed = doc.add_instance(
+        "mmi1x2", {}, array=ArraySpec(columns=1, rows=3, column_pitch=100.0, row_pitch=50.0)
+    )
+    feed = doc.add_instance("straight", {"length": 5.0}, x=-60.0, y=100.0)
+    doc.add_route(feed.id, "o2", arrayed.id, "o1_0_2", "strip")
+    circ = cc.build_circuit(doc, cc.CircuitConfig(loss_db_cm=0.0))
+    splitters = [n for n, label in circ.labels.items() if "mmi1x2" in label]
+    assert len(splitters) == 3
+    assert f"#{arrayed.id} mmi1x2 [column 1, row 3]" in circ.labels.values()
+    # Light into the feed splits at the third element only.
+    (source,) = [p for p in circ.optical_ports if circ.label(p.split(",")[0]).startswith(f"#{feed.id} ")]
+    power = cc.operating_point(circ, {}, {source: 1.0}, 1.55).power
+    lit = sorted(p for p, v in power.items() if v[0] > 1e-6)
+    assert len(lit) == 2 and all(circ.label(p.split(",")[0]).endswith("row 3]") for p in lit)
+    assert all(power[p][0] == pytest.approx(0.5e-3, rel=1e-6) for p in lit)

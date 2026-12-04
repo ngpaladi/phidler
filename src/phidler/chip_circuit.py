@@ -14,6 +14,8 @@ analyses (operating point, voltage sweep, wavelength sweep, time domain).
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import contextlib
 import warnings
 from dataclasses import dataclass, field
@@ -316,6 +318,40 @@ class ChipCircuit:
         return kind
 
 
+def _circuit_top(document):
+    """The layout as the netlist should see it, and each instance's label
+    by reference name. An arrayed instance is one reference to a wrapper
+    cell in the layout; here every element is its own reference, so each
+    gets its own model and its own connections."""
+    labels = {inst.ref.name: f"#{inst.id} {inst.component_spec}"
+              for inst in document.instances.values()}
+    arrays = {inst.ref.name: inst for inst in document.instances.values() if inst.array.is_array}
+    if not arrays:
+        return document.top, labels
+    import gdsfactory as gf
+    import klayout.db as kdb
+
+    flat = gf.Component()
+    for ref in document.top.insts:
+        placed = arrays.get(ref.name)
+        if placed is None:
+            new = flat.add_ref(ref.cell)
+            new.dcplx_trans = ref.dcplx_trans
+            new.name = ref.name
+            continue
+        element = next(iter(ref.cell.insts)).cell
+        a = placed.array
+        for row in range(a.rows):
+            for column in range(a.columns):
+                new = flat.add_ref(element)
+                new.dcplx_trans = ref.dcplx_trans * kdb.DCplxTrans(
+                    column * a.column_pitch, row * a.row_pitch)
+                new.name = f"{ref.name}_{column}_{row}"
+                labels[new.name] = (f"#{placed.id} {placed.component_spec} "
+                                    f"[column {column + 1}, row {row + 1}]")
+    return flat, labels
+
+
 def build_circuit(document, config: CircuitConfig, fdtd=None, progress=None,
                   cancel=None) -> ChipCircuit:
     """The circuit of ``document``'s layout. Solves the LN cells'
@@ -333,12 +369,13 @@ def build_circuit(document, config: CircuitConfig, fdtd=None, progress=None,
         raise RuntimeError(UNAVAILABLE_REASON)
     register_cells()
     measured = None
+    top, ref_labels = _circuit_top(document)
 
     def chip_with(models):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # dangling-port and off-diagonal Pockels notes
             return pc.Chip.from_gdsfactory(
-                document.top,
+                top,
                 models=models,
                 waveguide=dict(neff=config.neff, ng=config.ng, wl0=config.wavelength,
                                loss_db_cm=config.loss_db_cm),
@@ -354,17 +391,15 @@ def build_circuit(document, config: CircuitConfig, fdtd=None, progress=None,
         # models of them (how far each volt moves the index, and where).
         builtin = chip_with(None).models if fdtd.drive_voltages else None
         measured = component_sim.layout_sparams(
-            document, fdtd, progress=progress, cancel=cancel, builtin=builtin,
+            SimpleNamespace(top=top, project_settings=document.project_settings), fdtd, progress=progress, cancel=cancel, builtin=builtin,
             lnoi_kwargs=dict(cell_size=config.cell_size, wavelength=config.wavelength))
         if progress is not None:
             progress("Joining the components into a circuit…")
     chip = chip_with(dict(measured.models) if measured is not None else None)
     # Label instances by the layout's own ids where we can match them.
-    by_ref = {inst.ref.name: inst for inst in document.instances.values()}
     labels = {}
     for name, ref in getattr(chip, "instances", {}).items():
-        placed = by_ref.get(getattr(ref, "name", None))
-        labels[name] = f"#{placed.id} {placed.component_spec}" if placed else name
+        labels[name] = ref_labels.get(getattr(ref, "name", None), name)
     members: dict[str, list[str]] = {n: [] for n in chip.net_names}
     for (inst, cond), k in chip._conductor_net.items():
         m = chip.models[inst]

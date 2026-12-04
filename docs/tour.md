@@ -74,6 +74,11 @@ in the Array section, then either the pitch (centre to centre) or the padding
 (the gap between neighbouring copies, edge to edge), and Phidler tiles the
 component as a single unit.
 
+Every copy keeps its own ports, so you can route to any of them. The first
+copy's ports have their usual names (`o1`); the others add the copy's column
+and row, counted from 0 (`o1_0_2` is `o1` of the copy in the first column,
+third row). The Circuit tab treats each copy as its own component.
+
 ![A vertical grating-coupler array placed as one arrayed instance](screenshots/array_layout.png)
 
 ## Route between ports
