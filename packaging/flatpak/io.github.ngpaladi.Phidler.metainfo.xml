@@ -23,6 +23,17 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-04">
+      <description>
+        <p>Tapers: a route that meets a port of another width draws a taper
+        to it, and right-clicking a port offers Add Taper. Every copy in an
+        array now has its ports, so each can be routed to, and the Circuit
+        tab simulates arrays. Phidler can be driven by an MCP client, either
+        without a window (phidler-mcp) or on the layout open in the app
+        (File, MCP Server). Remote setup updates a remote that runs a
+        different version.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-11-23">
       <description>
         <p>Component-by-component FDTD in the Circuit tab: each distinct
