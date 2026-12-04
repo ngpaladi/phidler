@@ -24,6 +24,26 @@ class ArraySpec:
         return self.columns > 1 or self.rows > 1
 
 
+def array_port_name(name: str, column: int, row: int) -> str:
+    """The name an arrayed instance gives port ``name`` of the element at
+    (``column``, ``row``), both from 0. The first element keeps the plain
+    port names, so a route drawn to an instance still holds after the
+    instance is made an array."""
+    return name if (column, row) == (0, 0) else f"{name}_{column}_{row}"
+
+
+def split_array_port_name(name: str, base_names) -> tuple[str, int, int]:
+    """``(port, column, row)`` for a name from :func:`array_port_name`, given
+    the element's own port names."""
+    if name in base_names:
+        return name, 0, 0
+    head, _, row = name.rpartition("_")
+    port, _, column = head.rpartition("_")
+    if port in base_names and column.isdigit() and row.isdigit():
+        return port, int(column), int(row)
+    raise KeyError(name)
+
+
 @dataclass
 class PlacedInstance:
     """A single placed component: the gdsfactory cell/ref pair plus the spec

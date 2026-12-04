@@ -11,7 +11,7 @@ import klayout.db as kdb
 
 from .annotation import DEFAULT_ANNOTATION_COLOR, Annotation, CalloutShape
 from .layers import LayerInfo, LayerKey, layer_info_for
-from .placed_instance import ArraySpec, PlacedInstance, PlacedRoute
+from .placed_instance import ArraySpec, PlacedInstance, PlacedRoute, array_port_name
 
 if TYPE_CHECKING:
     # Imported lazily (type-checking only) to avoid a runtime import cycle:
@@ -464,20 +464,25 @@ class LayoutDocument:
         wrapper as a single reference, means the instance transform rotates the
         whole array as a unit and the canvas (which renders the wrapper's
         polygons) is identical to the exported GDS (which references the same
-        wrapper). The anchor element's ports are copied up so routing can still
-        attach to an arrayed instance."""
+        wrapper). Every element's ports are copied up, so routing can attach
+        to any of them: the first element's under their own names, the others
+        as ``<port>_<column>_<row>`` (see ``array_port_name``)."""
         base = self._component_with_project_width(component_spec, kwargs)
         if not array.is_array:
             return base
         wrapper = gf.Component(f"array_{next(_array_wrapper_counter)}")
-        wrapper.add_ref(
+        ref = wrapper.add_ref(
             base,
             columns=array.columns,
             rows=array.rows,
             column_pitch=array.column_pitch,
             row_pitch=array.row_pitch,
         )
-        wrapper.add_ports(base.ports)
+        for row in range(array.rows):
+            for column in range(array.columns):
+                for port in base.ports:
+                    wrapper.add_port(array_port_name(port.name, column, row),
+                                     port=ref.ports[port.name, column, row])
         return wrapper
 
     def add_instance(

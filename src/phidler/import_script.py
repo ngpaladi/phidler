@@ -124,11 +124,25 @@ def _is_port_subscript(node: ast.expr) -> bool:
         and isinstance(node.value, ast.Attribute)
         and node.value.attr == "ports"
         and isinstance(node.value.value, ast.Name)
-        and isinstance(node.slice, ast.Constant)
+        and (isinstance(node.slice, ast.Constant) or _is_array_port_index(node.slice))
+    )
+
+
+def _is_array_port_index(node: ast.expr) -> bool:
+    """``name, column, row``: a port of one element of an array reference."""
+    return (
+        isinstance(node, ast.Tuple)
+        and len(node.elts) == 3
+        and all(isinstance(e, ast.Constant) for e in node.elts)
     )
 
 
 def _port_ref(node: ast.Subscript) -> tuple[str, str]:
+    if isinstance(node.slice, ast.Tuple):
+        from .model.placed_instance import array_port_name
+
+        name, column, row = (e.value for e in node.slice.elts)
+        return node.value.value.id, array_port_name(name, int(column), int(row))
     return node.value.value.id, node.slice.value
 
 
