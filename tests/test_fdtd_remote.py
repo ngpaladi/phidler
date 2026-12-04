@@ -145,6 +145,20 @@ def test_run_on_remote_cleanup_fires_even_on_failure(qapp, monkeypatch):
     assert any("rm -rf" in c and REMOTE_DIR in c for c in t.ssh_cmds)  # finally still ran
 
 
+def test_run_on_remote_reports_a_missing_result(qapp, monkeypatch):
+    """The copy back can exit 0 without a file (or fail outright); either way
+    the caller gets a RuntimeError saying why, not a NameError."""
+    t = FakeTransport()
+    _install(monkeypatch, t)
+    monkeypatch.setattr(fr, "_scp", lambda src, dst: _cp(0))
+    with pytest.raises(RuntimeError, match="produced no result: the run finished without writing one"):
+        fr.run_on_remote(_doc(), FdtdParams(cell_size_um=0.1), None, _cfg())
+
+    monkeypatch.setattr(fr, "_scp", lambda src, dst: _cp(1, stderr="scp: No such file\n"))
+    with pytest.raises(RuntimeError, match="produced no result: scp: No such file"):
+        fr.run_on_remote(_doc(), FdtdParams(cell_size_um=0.1), None, _cfg())
+
+
 def test_run_on_remote_uses_remote_device_from_result(qapp, monkeypatch):
     """The displayed device comes from where JAX *actually* ran on the remote
     (the returned npz), not what was requested."""
@@ -921,3 +935,58 @@ def test_installed_package_is_not_mistaken_for_a_checkout(monkeypatch, tmp_path)
     (pkg / "__init__.py").write_text("")
     monkeypatch.setitem(__import__("sys").modules, "fakepkg", types.SimpleNamespace(__file__=str(pkg / "__init__.py")))
     assert fr._editable_checkout_dir("fakepkg") is None
+
+
+# -- the remote's version ----------------------------------------------------
+
+def _probe_with_version(monkeypatch, version_line):
+    out = "ok\n" + version_line + "backends numba=False jax=True jax_gpu=True cupy=False\n"
+    monkeypatch.setattr(fr, "_ssh", lambda alias, cmd, timeout=None: _cp(0, stdout=out))
+    return fr.probe_remote(_cfg())
+
+
+def test_probe_is_ready_when_the_remote_has_this_version(monkeypatch):
+    import phidler
+
+    state, msg = _probe_with_version(monkeypatch, f"version {phidler.__version__}\n")
+    assert state == "ready" and "GPU (JAX): available" in msg
+
+
+def test_probe_flags_a_remote_on_another_version(monkeypatch):
+    import phidler
+
+    state, msg = _probe_with_version(monkeypatch, "version 0.4.2\n")
+    assert state == "outdated"
+    assert "0.4.2" in msg and phidler.__version__ in msg
+    assert fr.check_remote(_cfg()) == (False, msg)
+
+
+def test_probe_leaves_a_remote_that_reports_no_version(monkeypatch):
+    assert _probe_with_version(monkeypatch, "")[0] == "ready"
+
+
+def test_smart_setup_updates_a_remote_on_another_version(qapp, monkeypatch):
+    import time
+
+    results = iter([("outdated", "remote has 0.4.2"), ("ready", "ok now")])
+    monkeypatch.setattr(fr, "probe_remote", lambda cfg: next(results))
+    deployed = []
+    monkeypatch.setattr(fr, "deploy_to_remote", lambda cfg, on_line: deployed.append(True) or True)
+    import phidler.remote_config as rc
+
+    monkeypatch.setattr(rc, "save_remote_config", lambda cfg, *a, **k: None)
+
+    from phidler.panels.fdtd_window import RemoteConfigDialog
+
+    dlg = RemoteConfigDialog()
+    dlg.alias_edit.setText("gpubox")
+    dlg._start_op("setup")
+    for _ in range(300):
+        qapp.processEvents()
+        if dlg._op_thread is None:
+            break
+        time.sleep(0.01)
+
+    assert deployed == [True]
+    text = dlg.log.toPlainText()
+    assert "Updating the remote to this app's version" in text and "Remote is ready" in text
