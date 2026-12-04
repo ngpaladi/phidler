@@ -217,8 +217,10 @@ class AddRouteCommand(QUndoCommand):
         auto_match: bool = False,
         diagonal: bool = False,
         text: str | None = None,
+        tapers: bool = False,
     ) -> None:
         super().__init__(text or "Add route")
+        self.tapers = tapers
         self.document = document
         self.scene = scene
         self.inst_a_id = inst_a_id
@@ -252,6 +254,7 @@ class AddRouteCommand(QUndoCommand):
                 auto_match=self.auto_match,
                 meander_amplitude_um=self._meander_amplitude_um,
                 diagonal=self.diagonal,
+                tapers=self.tapers,
             )
         except Exception as exc:  # surfaced to the caller via .error, not re-raised (see note above)
             self.error = exc
@@ -323,6 +326,7 @@ class DeleteRouteCommand(QUndoCommand):
         self.scene = scene
         self.route_id = route_id
         self._saved: tuple[int, str, int, str, str] | None = None
+        self._recipe: dict[str, Any] = {}
         self.error: Exception | None = None
 
     def redo(self) -> None:
@@ -333,6 +337,15 @@ class DeleteRouteCommand(QUndoCommand):
             route.instance_id_b,
             route.port_name_b,
             route.cross_section,
+        )
+        # The rest of how it was drawn, so undo brings back the same route
+        # rather than a plain one between the same ports.
+        self._recipe = dict(
+            goal_length_um=route.goal_length_um,
+            auto_match=route.auto_match,
+            meander_amplitude_um=route.meander_amplitude_um,
+            diagonal=route.diagonal,
+            tapers=route.tapers,
         )
         self.document.remove_route(self.route_id)
         self.scene.remove_route_item(self.route_id)
@@ -346,7 +359,9 @@ class DeleteRouteCommand(QUndoCommand):
         self.error = None
         inst_a_id, port_a, inst_b_id, port_b, cross_section = self._saved
         try:
-            self.document.add_route(inst_a_id, port_a, inst_b_id, port_b, cross_section, route_id=self.route_id)
+            self.document.add_route(
+                inst_a_id, port_a, inst_b_id, port_b, cross_section, route_id=self.route_id, **self._recipe
+            )
         except Exception as exc:
             self.error = exc
             return

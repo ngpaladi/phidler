@@ -190,6 +190,18 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
     custom_paths: list[str] = []
     pending_instances: dict[str, dict] = {}
     pending_routes: list[dict] = []
+    # Route tapers: variable -> the (instance variable, port) it is connected
+    # to (None until its .connect line is seen).
+    taper_ports: dict[str, tuple[str, str] | None] = {}
+
+    def route_end(node: ast.Subscript) -> tuple[str, str, bool]:
+        """``(instance variable, port, through a taper)`` for a route's end."""
+        var, port = _port_ref(node)
+        if var in taper_ports:
+            if taper_ports[var] is None:
+                raise ScriptParseError(f"{var} is routed from but was never connected to a port")
+            return (*taper_ports[var], True)
+        return var, port, False
 
     # Only the module's direct top-level statements are inspected — not a
     # recursive ast.walk(). A statement nested inside a for/while/if/def is
@@ -221,6 +233,15 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
                     if kw.arg == "width":
                         updates["waveguide_width_um"] = float(_literal(kw.value, "WAVEGUIDE width"))
                 settings = dataclasses.replace(settings, **updates)
+                continue
+            if (
+                _is_attr_call(node.value, "top", "add_ref")
+                and len(node.value.args) == 1
+                and isinstance(node.value.args[0], ast.Call)
+                and isinstance(node.value.args[0].func, ast.Attribute)
+                and node.value.args[0].func.attr == "taper"
+            ):
+                taper_ports[target.id] = None  # a route's taper; its size is worked out again on routing
                 continue
             if _is_add_ref_get_component(node.value):
                 var_name = target.id
@@ -281,9 +302,19 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
                 custom_specs.update(result.specs)
                 custom_paths.append(custom_path)
                 continue
+            if (
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr == "connect"
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id in taper_ports
+                and len(call.args) == 2
+                and _is_port_subscript(call.args[1])
+            ):
+                taper_ports[call.func.value.id] = _port_ref(call.args[1])
+                continue
             if _is_route_single_call(call):
-                a_var, port_a = _port_ref(call.args[1])
-                b_var, port_b = _port_ref(call.args[2])
+                a_var, port_a, a_taper = route_end(call.args[1])
+                b_var, port_b, b_taper = route_end(call.args[2])
                 cross_section = "strip"
                 meander_amplitude_um = None
                 for kw in call.keywords:
@@ -302,12 +333,13 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
                         "port_b": port_b,
                         "cross_section": cross_section,
                         "meander_amplitude_um": meander_amplitude_um,
+                        "tapers": a_taper or b_taper,
                     }
                 )
                 continue
             if _is_route_bundle_all_angle_call(call):
-                a_var, port_a = _port_ref(call.args[1].elts[0])
-                b_var, port_b = _port_ref(call.args[2].elts[0])
+                a_var, port_a, a_taper = route_end(call.args[1].elts[0])
+                b_var, port_b, b_taper = route_end(call.args[2].elts[0])
                 cross_section = "strip"
                 for kw in call.keywords:
                     if kw.arg == "cross_section":
@@ -323,6 +355,7 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
                         "port_b": port_b,
                         "cross_section": cross_section,
                         "diagonal": True,
+                        "tapers": a_taper or b_taper,
                     }
                 )
                 continue
@@ -388,6 +421,7 @@ def load_python_script(path: str, document: LayoutDocument, scene) -> dict[str, 
             auto_match=amplitude is not None,
             meander_amplitude_um=amplitude,
             diagonal=route.get("diagonal", False),
+            tapers=route.get("tapers", False),
         )
         scene.add_route_item(placed.id)
         max_id = max(max_id, placed.id)

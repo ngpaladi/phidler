@@ -43,6 +43,7 @@ def save_project(document: LayoutDocument, path: str) -> None:
                 "auto_match": route.auto_match,
                 "meander_amplitude_um": route.meander_amplitude_um,
                 "diagonal": route.diagonal,
+                "tapers": route.tapers,
             }
             for route in document.routes.values()
         ],
@@ -186,6 +187,7 @@ def load_project(path: str, document: LayoutDocument, scene) -> dict[str, Compon
             auto_match=route_data.get("auto_match", False),
             meander_amplitude_um=route_data.get("meander_amplitude_um"),  # rebuild same geometry, no re-search
             diagonal=route_data.get("diagonal", False),
+            tapers=route_data.get("tapers", False),  # absent before tapers existed: keep the old geometry
         )
         scene.add_route_item(route_data["id"])
         max_id = max(max_id, route_data["id"])
