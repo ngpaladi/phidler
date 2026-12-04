@@ -486,6 +486,23 @@ short diagonal path with all-angle euler bends, instead of a manhattan
 L/U-turn. Untick it for manhattan-only routes. (Diagonal is ignored when a
 length goal is set; those use the manhattan meander.)
 
+**Tapers** (on by default in the toolbar): where a route meets a port that is
+not the route's width (a wide multimode section, a grating coupler's wide
+end), Phidler draws a taper between them instead of an abrupt step. The taper
+is part of the route. It is selected, deleted and undone with it, redrawn when
+either component moves, and counted in the route's length. Its length is 10 µm
+for every µm of width change, and at least 5 µm. Untick **Taper** to route
+without one. Routes in projects saved before version 0.6 stay as they were
+drawn.
+
+To choose a taper's length or widths yourself, place one as a component:
+right-click a port and choose **Add Taper**. A `taper` appears already joined
+to that port, with its other end at the waveguide width (or, on a port that is
+already the waveguide width, widening to four times it). Edit its `length`,
+`width1` and `width2` in the **Properties** panel, and route from its `o2`
+port. A placed taper is a component of its own, so it does not move when the
+component it sits on moves.
+
 **Length matching**: set a **Target** length in the toolbar before routing (as a
 distance in µm or a delay in fs/ns), and with **Auto** on Phidler folds an
 adiabatic meander into the route to hit it. That's the matched delay a balanced
@@ -601,12 +618,13 @@ Available names:
 | `view` | the current `LayoutView` |
 | `win` | the main window |
 | `place(spec, x=, y=, rotation=, mirror=, **kwargs)` | places a component immediately |
-| `route(inst_a, port_a, inst_b, port_b, cross_section=)` | routes between two ports immediately |
+| `route(inst_a, port_a, inst_b, port_b, cross_section=, tapers=True)` | routes between two ports immediately, tapering an end of another width |
+| `taper(inst_id, port, width=, length=)` | places a taper component on a port and returns it |
 
 Multi-line blocks (`for`, `if`, `def`, ...) work like a normal REPL: keep
 typing until you enter a blank line. Up/Down arrows recall history.
 
-`place()` and `route()` are **undoable**: a single Ctrl+Z reverts a whole
+`place()`, `route()` and `taper()` are **undoable**: a single Ctrl+Z reverts a whole
 console entry (a one-liner, or a `for`-loop that placed twenty things) as one
 step, the same as any toolbar edit. Reaching into `doc`/`scene` directly still
 applies immediately but bypasses undo — that's the power-user escape hatch.

@@ -266,6 +266,10 @@ so they can be regenerated after future UI changes.
   real generated route, not just trusting the default parameter's name,
   with a regression test that would catch any future change accidentally
   switching it to circular bends.
+- **Tapers**: a route that meets a port of another width draws a taper to
+  it (the toolbar's "Taper" box, on by default); the taper belongs to the
+  route and follows it. Right-click a port and choose "Add Taper" to place
+  an editable `taper` component already joined to that port.
 - **Measure tool**: toggle "Measure" in the toolbar, click two points (or
   two ports — a click within port-click range of a port snaps to its
   exact center, the same hit-radius logic routing mode's port clicks

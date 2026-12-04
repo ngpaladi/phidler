@@ -392,19 +392,30 @@ class MainWindow(QMainWindow):
                 raise command.error
             return self.document.instances[command.inst_id]
 
-        def route(inst_a_id: int, port_a: str, inst_b_id: int, port_b: str, cross_section: str = "strip"):
+        def route(inst_a_id: int, port_a: str, inst_b_id: int, port_b: str, cross_section: str = "strip",
+                  tapers: bool = True):
             """Routes between two ports immediately, rendered right away, as an
-            undoable command (grouped with its console/Claude entry)."""
+            undoable command (grouped with its console/Claude entry). With
+            ``tapers`` (the default) an end whose port is not the route's width
+            is tapered to it."""
             command = AddRouteCommand(
-                self.document, self.scene, inst_a_id, port_a, inst_b_id, port_b, cross_section=cross_section
+                self.document, self.scene, inst_a_id, port_a, inst_b_id, port_b, cross_section=cross_section,
+                tapers=tapers,
             )
             self._undo_grouper.push(command)
             if command.error is not None:
                 raise command.error
             return self.document.routes[command.route_id]
 
+        def taper(inst_id: int, port: str, width: float | None = None, length: float | None = None):
+            """Places a taper component on a port and returns it. Its far end
+            (port 'o2') is ``width`` µm wide: by default the waveguide width, or
+            four times that when the port already is the waveguide width."""
+            return self.add_taper_at_port(inst_id, port, width_um=width, length_um=length, push=self._undo_grouper.push)
+
         namespace = {
             "gf": gf,
+            "taper": taper,
             "doc": self.document,
             "scene": self.scene,
             "view": self.view,
@@ -843,6 +854,15 @@ class MainWindow(QMainWindow):
             "of ports can't be all-angle routed. Ignored when a length goal is set."
         )
         toolbar.addWidget(self.route_diagonal_check)
+        self.route_taper_check = QCheckBox("Taper")
+        self.route_taper_check.setChecked(True)
+        self.route_taper_check.setToolTip(
+            "Where a route meets a port of a different width, draw a taper\n"
+            "between them instead of an abrupt step. The taper belongs to the\n"
+            "route and is redrawn with it. To place a taper as a component of\n"
+            "its own, right-click a port and choose Add Taper."
+        )
+        toolbar.addWidget(self.route_taper_check)
 
         # Second toolbar row: grid/snap/units, then the export + simulate actions.
         self.addToolBarBreak()
@@ -1268,6 +1288,7 @@ class MainWindow(QMainWindow):
             goal_length_um=goal_um,
             auto_match=bool(goal_um) and self.route_auto_match_check.isChecked(),
             diagonal=self.route_diagonal_check.isChecked(),
+            tapers=self.route_taper_check.isChecked(),
         )
         self.undo_stack.push(command)
         if command.error is not None:
@@ -1644,7 +1665,7 @@ class MainWindow(QMainWindow):
         routes = [
             dict(a=r.instance_id_a, port_a=r.port_name_a, b=r.instance_id_b, port_b=r.port_name_b,
                  cross_section=r.cross_section, goal_length_um=r.goal_length_um,
-                 auto_match=r.auto_match, diagonal=r.diagonal)
+                 auto_match=r.auto_match, diagonal=r.diagonal, tapers=r.tapers)
             for r in self.document.routes.values()
             if r.instance_id_a in chosen and r.instance_id_b in chosen
         ]
@@ -1690,6 +1711,7 @@ class MainWindow(QMainWindow):
                 self.document, self.scene, new_id[r["a"]], r["port_a"], new_id[r["b"]], r["port_b"],
                 cross_section=r["cross_section"], goal_length_um=r["goal_length_um"],
                 auto_match=r["auto_match"], diagonal=r["diagonal"], text=f"{text} route",
+                tapers=r["tapers"],
             )
             self.undo_stack.push(command)
             added = set(self.document.routes) - before
@@ -1764,6 +1786,7 @@ class MainWindow(QMainWindow):
         an item buried under others can be picked by name."""
         menu = QMenu(self)
         if pos is not None:
+            self._add_taper_menu_action(menu, pos)
             self._add_select_under_cursor_menu(menu, pos)
         menu.addAction(self.rotate_action)
         menu.addAction(self.flip_h_action)
@@ -1786,6 +1809,52 @@ class MainWindow(QMainWindow):
         menu.addAction(self.zoom_fit_action)
         menu.addAction(self.zoom_selection_action)
         return menu
+
+    def add_taper_at_port(self, inst_id: int, port_name: str, width_um: float | None = None,
+                          length_um: float | None = None, push=None):
+        """Place a ``taper`` component on a port, in the routing cross-section,
+        as one undoable step, and return the new instance. Raises ValueError
+        when the port cannot take one."""
+        kwargs, transform = self.document.taper_placement(
+            inst_id, port_name, self.route_cross_section, width_um=width_um, length_um=length_um
+        )
+        command = AddInstanceCommand(
+            self.document, self.scene, "taper", kwargs, x=transform.x, y=transform.y,
+            rotation=transform.rotation, mirror=transform.mirror,
+        )
+        (push or self.undo_stack.push)(command)
+        if command.error is not None:
+            raise command.error
+        return self.document.instances[command.inst_id]
+
+    def _add_taper_menu_action(self, menu: QMenu, pos: QPoint) -> None:
+        """Lead the context menu with "Add Taper" when the click is on a port."""
+        hit = self.view._nearest_port_for_routing(self.view.mapToScene(pos))
+        if hit is None:
+            return
+        inst_id, port_name = hit
+        try:
+            kwargs, _transform = self.document.taper_placement(inst_id, port_name, self.route_cross_section)
+        except Exception:  # noqa: BLE001 - a port that cannot take a taper just gets no entry
+            return
+        action = menu.addAction(
+            f"Add Taper at #{inst_id}:{port_name}  ({kwargs['width1']:g} → {kwargs['width2']:g} µm)"
+        )
+        action.setObjectName("add_taper_action")
+
+        def place() -> None:
+            try:
+                inst = self.add_taper_at_port(inst_id, port_name)
+            except Exception as exc:  # noqa: BLE001
+                self.statusBar().showMessage(f"Could not add a taper: {exc}", 6000)
+                return
+            self.statusBar().showMessage(
+                f"Added taper #{inst.id} on #{inst_id}:{port_name}. Route from its o2 port; "
+                "edit its length and widths in Properties.", 6000,
+            )
+
+        action.triggered.connect(place)
+        menu.addSeparator()
 
     def _show_canvas_context_menu(self, pos: QPoint) -> None:
         menu = self._build_canvas_context_menu(pos)

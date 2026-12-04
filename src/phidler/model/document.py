@@ -74,6 +74,12 @@ def _shapes_from_polygons(polygons_by_layer, dbu: float, layers: dict[LayerKey, 
     return result
 
 
+def taper_length_um(width_a_um: float, width_b_um: float) -> float:
+    """The length a taper between two widths is drawn at when none is given:
+    10 µm per µm of width change (a half-angle under 3°), and at least 5 µm."""
+    return round(max(5.0, 10.0 * abs(float(width_a_um) - float(width_b_um))), 3)
+
+
 def shapes_for_cell(cell: gf.Component) -> ShapesByLayer:
     """Layer-registry-free variant of LayoutDocument._shapes_for_cell, for
     contexts (e.g. a palette hover preview) that just need a component's
@@ -653,7 +659,11 @@ class LayoutDocument:
         auto_match: bool = False,
         meander_amplitude_um: float | None = None,
         diagonal: bool = False,
+        tapers: bool = False,
     ) -> PlacedRoute:
+        """Route between two ports. With ``tapers``, an end whose port is not
+        the route's width gets a taper down (or up) to it, drawn as part of the
+        route, so the route follows and re-tapers when the component moves."""
         # There's no cascade-delete: removing an instance doesn't remove
         # routes that referenced it, so a route can outlive its endpoint
         # (e.g. delete just the instance, leave the route; or undo a
@@ -673,11 +683,143 @@ class LayoutDocument:
         cross_section_name = cross_section
         cross_section = self.effective_cross_section(cross_section)
 
+        taper_refs: list = []
+        if tapers:
+            for end, port in (("a", p1), ("b", p2)):
+                taper_ref = self._end_taper(port, cross_section)
+                if taper_ref is None:
+                    continue
+                taper_refs.append(taper_ref)
+                if end == "a":
+                    p1 = taper_ref.ports["o2"]
+                else:
+                    p2 = taper_ref.ports["o2"]
+        dbu = self.top.kcl.dbu
+        taper_length_dbu = sum(round(float(ref.cell.info["length"]) / dbu) for ref in taper_refs)
+        try:
+            refs, length_dbu, solved_amplitude = self._route_refs(
+                p1, p2, cross_section, {inst_a_id, inst_b_id},
+                # The goal is for the whole route, tapers included.
+                goal_length_um - taper_length_dbu * dbu if goal_length_um else goal_length_um,
+                auto_match, meander_amplitude_um, diagonal,
+            )
+        except Exception:
+            for ref in taper_refs:
+                ref.delete()
+            raise
+
+        placed = PlacedRoute(
+            id=route_id if route_id is not None else self.next_id(),
+            instance_id_a=inst_a_id,
+            port_name_a=port_a,
+            instance_id_b=inst_b_id,
+            port_name_b=port_b,
+            cross_section=cross_section_name,
+            refs=taper_refs + refs,
+            length=length_dbu + taper_length_dbu,
+            goal_length_um=goal_length_um,
+            auto_match=auto_match,
+            meander_amplitude_um=solved_amplitude,
+            diagonal=diagonal,
+            tapers=tapers,
+        )
+        self.routes[placed.id] = placed
+        for ref in placed.refs:
+            for layer_key in self._shapes_for_ref(ref):
+                layer_info_for(layer_key, self.layers)
+        return placed
+
+    def _end_taper_widths(self, port, cross_section) -> tuple[float, float] | None:
+        """``(port width, route width)`` when a route in ``cross_section``
+        needs a taper to meet ``port``, else None: the port is already that
+        width, is not optical, or is on another layer (a taper cannot change
+        layer)."""
+        xs = gf.get_cross_section(cross_section)
+        if port.port_type != "optical" or math.isclose(port.width, xs.width, abs_tol=1e-6):
+            return None
+        if gf.get_layer(port.layer) != gf.get_layer(xs.layer):
+            return None
+        return float(port.width), float(xs.width)
+
+    def _end_taper(self, port, cross_section):
+        """A taper placed on ``port`` that brings it to the width of
+        ``cross_section``, as a reference in the top cell, or None when the
+        port needs none (see _end_taper_widths)."""
+        widths = self._end_taper_widths(port, cross_section)
+        if widths is None:
+            return None
+        cell = gf.components.taper(
+            length=taper_length_um(*widths), width1=widths[0], width2=widths[1],
+            cross_section=gf.get_cross_section(cross_section),
+        )
+        ref = self.top.add_ref(cell)
+        ref.connect("o1", port)
+        return ref
+
+    def route_end_tapers(self, route: PlacedRoute) -> dict[str, dict[str, float]]:
+        """The tapers a route draws at its ends, as ``{"a" | "b": {length,
+        width1, width2}}`` (``width1`` on the port). Empty when the route has
+        tapers off or neither end needs one."""
+        if not route.tapers:
+            return {}
+        cross_section = self.effective_cross_section(route.cross_section)
+        found = {}
+        for end, inst_id, port_name in (
+            ("a", route.instance_id_a, route.port_name_a), ("b", route.instance_id_b, route.port_name_b)
+        ):
+            widths = self._end_taper_widths(self.instances[inst_id].ref.ports[port_name], cross_section)
+            if widths is not None:
+                found[end] = {"length": taper_length_um(*widths), "width1": widths[0], "width2": widths[1]}
+        return found
+
+    def taper_placement(
+        self, inst_id: int, port_name: str, cross_section: str = "strip",
+        width_um: float | None = None, length_um: float | None = None,
+    ) -> tuple[dict, Transform]:
+        """The parameters and position of a ``taper`` component whose wide (or
+        narrow) end sits on the given port, for placing as an instance of its
+        own. Its far end is ``width_um`` wide: by default the waveguide width,
+        or four times that when the port already is the waveguide width (a
+        taper out to a wide end). ``length_um`` defaults to a gentle slope
+        (see :func:`taper_length_um`)."""
+        if inst_id not in self.instances:
+            raise ValueError(f"Instance #{inst_id} does not exist")
+        ports = self.instances[inst_id].ref.ports
+        if port_name not in [p.name for p in ports]:
+            raise ValueError(f"Instance #{inst_id} has no port {port_name!r}")
+        port = ports[port_name]
+        xs = gf.get_cross_section(self.effective_cross_section(cross_section))
+        if width_um is None:
+            same = math.isclose(port.width, xs.width, abs_tol=1e-6)
+            width_um = 4.0 * float(xs.width) if same else float(xs.width)
+        if math.isclose(width_um, port.width, abs_tol=1e-6):
+            raise ValueError(f"The port is already {width_um:g} µm wide: there is nothing to taper.")
+        if length_um is None:
+            length_um = taper_length_um(port.width, width_um)
+        kwargs = {
+            "length": round(float(length_um), 3),
+            "width1": round(float(port.width), 4),
+            "width2": round(float(width_um), 4),
+            "cross_section": cross_section,
+        }
+        # Find where the taper goes by connecting a scratch copy to the port.
+        holder = gf.Component()
+        ref = holder.add_ref(gf.get_component("taper", **kwargs))
+        ref.connect("o1", port, allow_layer_mismatch=True)
+        trans = ref.dcplx_trans
+        return kwargs, Transform(trans.disp.x, trans.disp.y, trans.angle, trans.is_mirror())
+
+    def _route_refs(
+        self, p1, p2, cross_section, endpoint_ids: set[int], goal_length_um: float | None,
+        auto_match: bool, meander_amplitude_um: float | None, diagonal: bool,
+    ):
+        """Draw the route between two ports: ``(refs, length in database
+        units, solved meander amplitude or None)``."""
         solved_amplitude: float | None = None
         # Components the route should not cross (everything except its own two
         # endpoints), and whether the straight path between the ports runs into
         # any of them.
-        obstacles = self._obstacle_bboxes({inst_a_id, inst_b_id})
+        obstacles = self._obstacle_bboxes(endpoint_ids)
         blocked = any(
             self._segment_hits_box(p1.dcenter[0], p1.dcenter[1], p2.dcenter[0], p2.dcenter[1], box)
             for box in obstacles
@@ -712,26 +854,7 @@ class LayoutDocument:
         else:
             route = gf.routing.route_single(self.top, p1, p2, cross_section=cross_section)
             refs, length_dbu = list(route.instances), route.length
-
-        placed = PlacedRoute(
-            id=route_id if route_id is not None else self.next_id(),
-            instance_id_a=inst_a_id,
-            port_name_a=port_a,
-            instance_id_b=inst_b_id,
-            port_name_b=port_b,
-            cross_section=cross_section_name,
-            refs=refs,
-            length=length_dbu,
-            goal_length_um=goal_length_um,
-            auto_match=auto_match,
-            meander_amplitude_um=solved_amplitude,
-            diagonal=diagonal,
-        )
-        self.routes[placed.id] = placed
-        for ref in placed.refs:
-            for layer_key in self._shapes_for_ref(ref):
-                layer_info_for(layer_key, self.layers)
-        return placed
+        return refs, length_dbu, solved_amplitude
 
     def _route_length_um(self, route) -> float:
         return route.length * self.top.kcl.dbu
@@ -1007,6 +1130,7 @@ class LayoutDocument:
             goal_length_um=old.goal_length_um,
             auto_match=old.auto_match,
             diagonal=old.diagonal,
+            tapers=old.tapers,
         )
 
     def set_route_goal(self, route_id: int, goal_length_um: float | None, auto_match: bool):
@@ -1032,6 +1156,7 @@ class LayoutDocument:
             goal_length_um=goal_length_um,
             auto_match=auto_match,
             diagonal=old.diagonal,
+            tapers=old.tapers,
         )
 
     def get_shapes_for_route(self, route_id: int) -> ShapesByLayer:

@@ -136,6 +136,22 @@ def export_python_script(document: LayoutDocument, path: str) -> str:
                 continue
             a_port = _port_expr(document, a_var, route.instance_id_a, route.port_name_a)
             b_port = _port_expr(document, b_var, route.instance_id_b, route.port_name_b)
+            # Tapers the route draws at ends whose port is another width: each
+            # is its own reference, snapped onto the port, and the route then
+            # runs from the taper's far end.
+            for end, taper in document.route_end_tapers(route).items():
+                taper_var = f"taper_{route.id}_{end}"
+                on_port = a_port if end == "a" else b_port
+                lines.append(
+                    f"{taper_var} = top.add_ref(gf.components.taper(length={taper['length']!r}, "
+                    f"width1={taper['width1']!r}, width2={taper['width2']!r}, "
+                    f"cross_section={xs_arg(route.cross_section)}))"
+                )
+                lines.append(f"{taper_var}.connect('o1', {on_port})")
+                if end == "a":
+                    a_port = f"{taper_var}.ports['o2']"
+                else:
+                    b_port = f"{taper_var}.ports['o2']"
             if route.diagonal:
                 # Direct all-angle (diagonal) route — same router this app uses.
                 lines.append(

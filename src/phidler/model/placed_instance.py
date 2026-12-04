@@ -95,3 +95,8 @@ class PlacedRoute:
     # U-turning on port orientation. Ignored when a length goal is set (those
     # use the manhattan meander).
     diagonal: bool = False
+    # Taper any end whose port is not the route's width. The tapers are part
+    # of the route (they are in ``refs`` and counted in ``length``). Off for
+    # routes from projects saved before this existed, so those keep their
+    # geometry.
+    tapers: bool = False
