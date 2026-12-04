@@ -12,6 +12,11 @@ exactly as before:
   headless mode against that server, so the Console panel's "Ask Claude" mode can
   turn a natural-language request into live layout edits.
 
+The server also accepts outside MCP clients (File → MCP Server… shows how to
+connect); it asks for a fixed port and requires a stored token. A third piece,
+``headless``, is the ``phidler-mcp`` program: phidler as an MCP server with no
+window, for a client to start itself.
+
 Availability is gated: the MCP server needs the ``mcp`` extra, and the assistant
 needs the ``claude`` binary on PATH. When either is missing the Console panel
 keeps working as a plain Python console and the AI mode is disabled with a

@@ -452,6 +452,10 @@ class MainWindow(QMainWindow):
 
         from phidler import ai
 
+        # After the event loop starts, so constructing a window never opens a
+        # network port by itself (tests build many windows).
+        QTimer.singleShot(0, self._autostart_mcp_server)
+
         if not ai.ai_available():
             reason = ai.unavailable_reason()
             if reason:
@@ -468,28 +472,101 @@ class MainWindow(QMainWindow):
             return self._claude_session
         try:
             from phidler.ai.claude_session import ClaudeSession
-            from phidler.ai.mcp_server import GuiInvoker, PhidlerMcpServer
 
-            self._gui_invoker = GuiInvoker(self)
-            self._mcp_server = PhidlerMcpServer(
-                self._gui_invoker,
-                run_python=self.console_panel.run_python_from_agent,
-                describe_session=self._ai_describe_session,
-                list_components=self._ai_list_components,
-                get_selection=self._ai_get_selection,
-            )
-            self._mcp_server.start()
+            server = self._ensure_mcp_server()
             self._claude_session = ClaudeSession(
-                self._mcp_server.mcp_config_json(),
-                self._mcp_server.allowed_tool_names(),
+                server.mcp_config_json(),
+                server.allowed_tool_names(),
                 parent=self,
             )
             self.statusBar().showMessage("AI assistant ready", 4000)
             return self._claude_session
         except Exception as exc:  # noqa: BLE001 - never let it break the console
-            self._mcp_server = self._claude_session = self._gui_invoker = None
+            self._claude_session = None
             self.statusBar().showMessage(f"AI assistant unavailable: {exc}", 8000)
             return None
+
+    def _ensure_mcp_server(self):
+        """The app's MCP server, started if it is not running. One server
+        serves both "Ask Claude" and outside clients (File → MCP Server…): it
+        asks for a fixed port and requires the stored token. Raises if it
+        cannot start."""
+        if self._mcp_server is not None:
+            return self._mcp_server
+        from phidler.ai import mcp_server as ms
+
+        if self._gui_invoker is None:
+            self._gui_invoker = ms.GuiInvoker(self)
+        server = ms.PhidlerMcpServer(
+            self._gui_invoker,
+            run_python=self.console_panel.run_python_from_agent,
+            describe_session=self._ai_describe_session,
+            list_components=self._ai_list_components,
+            get_selection=self._ai_get_selection,
+            port=ms.DEFAULT_PORT,
+            token=ms.server_token(),
+        )
+        server.start()
+        self._mcp_server = server
+        return server
+
+    def _stop_mcp_server(self) -> None:
+        if self._mcp_server is not None:
+            self._mcp_server.stop()
+            self._mcp_server = None
+
+    def _replace_mcp_token(self) -> None:
+        """Make a new token; a running server restarts with it, and "Ask
+        Claude" is pointed at the restarted server."""
+        from phidler.ai import mcp_server as ms
+
+        ms.new_server_token()
+        if self._mcp_server is None:
+            return
+        self._stop_mcp_server()
+        server = self._ensure_mcp_server()
+        if self._claude_session is not None:
+            self._claude_session._mcp_config_json = server.mcp_config_json()
+
+    def _show_mcp_server_dialog(self) -> None:
+        dialog = self._build_mcp_server_dialog()
+        dialog.exec()
+
+    def _build_mcp_server_dialog(self):
+        from phidler import ai
+        from phidler.ai import mcp_server as ms
+        from phidler.panels.mcp_dialog import McpServerDialog
+
+        reason = None
+        if not ai.mcp_available():
+            reason = (
+                "The MCP server needs the MCP SDK, which is not installed here: "
+                'pip install "phidler[ai]", then restart Phidler.'
+            )
+        return McpServerDialog(
+            unavailable_reason=reason,
+            get_server=lambda: self._mcp_server,
+            start=self._ensure_mcp_server,
+            stop=self._stop_mcp_server,
+            new_token=self._replace_mcp_token,
+            autostart=ms.autostart_enabled(),
+            set_autostart=ms.set_autostart,
+            parent=self,
+        )
+
+    def _autostart_mcp_server(self) -> None:
+        """Start the server at launch when the user asked for that."""
+        from phidler import ai
+        from phidler.ai import mcp_server as ms
+
+        if not (ai.mcp_available() and ms.autostart_enabled()):
+            return
+        try:
+            server = self._ensure_mcp_server()
+        except Exception as exc:  # noqa: BLE001 - never block start-up on this
+            self.statusBar().showMessage(f"MCP server could not start: {exc}", 8000)
+            return
+        self.statusBar().showMessage(f"MCP server running at {server.url}", 5000)
 
     def _ai_describe_session(self) -> str:
         """Human-readable summary of the live project for the MCP describe_session
@@ -526,7 +603,7 @@ class MainWindow(QMainWindow):
         for r in doc.routes.values():
             lines.append(
                 f"  #{r.id} {r.cross_section}: #{r.instance_id_a}:{r.port_name_a} → "
-                f"#{r.instance_id_b}:{r.port_name_b} (len {r.length:.2f} µm)"
+                f"#{r.instance_id_b}:{r.port_name_b} (len {self.route_length_um(r):.2f} µm)"
                 f"{sel_mark(r.id in sel_routes)}"
             )
         if not doc.routes:
@@ -535,7 +612,8 @@ class MainWindow(QMainWindow):
         lines.append(
             "Edit via run_python using: place(spec, x=, y=, rotation=, mirror=, "
             "**kwargs) -> instance, route(inst_a_id, port_a, inst_b_id, port_b, "
-            "cross_section='strip'), doc (the LayoutDocument), and "
+            "cross_section='strip', tapers=True), taper(inst_id, port, width=None, "
+            "length=None) -> a taper placed on that port, doc (the LayoutDocument), and "
             "selected_instance_ids() / selected_route_ids() for the current canvas "
             "selection. Call list_components to discover placeable component names, "
             "or get_selection for just what's selected right now."
@@ -994,6 +1072,14 @@ class MainWindow(QMainWindow):
             "to GDS that re-creates the design (and routes) in code."
         )
         export_script_action.triggered.connect(self._export_python_script)
+
+        file_menu.addSeparator()
+        self.mcp_server_action = file_menu.addAction("MCP Server…")
+        self.mcp_server_action.setToolTip(
+            "Let an outside assistant (Claude Code, Claude Desktop, any MCP client) edit "
+            "the layout open in this window."
+        )
+        self.mcp_server_action.triggered.connect(self._show_mcp_server_dialog)
 
         edit_menu = self.menuBar().addMenu("&Edit")
         edit_menu.setToolTipsVisible(True)

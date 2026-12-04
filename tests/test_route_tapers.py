@@ -118,7 +118,6 @@ def test_undoing_a_delete_brings_the_tapers_back(qapp):
 
 def test_project_round_trip_and_old_projects_stay_untapered(qapp, tmp_path):
     doc = LayoutDocument()
-    scene = LayoutScene(doc)
     wide, narrow = _wide_and_narrow(doc)
     route = doc.add_route(wide.id, "o2", narrow.id, "o1", tapers=True)
     path = tmp_path / "t.phidler"

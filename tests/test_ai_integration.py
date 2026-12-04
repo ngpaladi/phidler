@@ -282,6 +282,189 @@ def test_mcp_run_python_tool_executes_through_console(qapp):
     assert "claude ▸ place('mmi2x2')" in console.output.toPlainText()
 
 
+# -- outside clients: fixed port, token, File > MCP Server… ---------------------
+
+
+def _server(**kwargs):
+    from phidler.ai.mcp_server import GuiInvoker, PhidlerMcpServer
+
+    return PhidlerMcpServer(
+        GuiInvoker(), run_python=lambda c: c, describe_session=lambda: "ok",
+        list_components=lambda f: [], get_selection=lambda: "", **kwargs,
+    )
+
+
+def test_server_takes_the_asked_port_or_a_free_one(qapp):
+    import socket
+
+    from phidler.ai.mcp_server import _free_tcp_port
+
+    wanted = _free_tcp_port()
+    assert _server(port=wanted).port == wanted
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.bind(("127.0.0.1", wanted))
+        assert _server(port=wanted).port != wanted
+
+
+def test_client_config_carries_the_token(qapp):
+    import json
+
+    from phidler.ai.mcp_server import EXTERNAL_NAME, SERVER_NAME
+
+    server = _server(port=None, token="s3cret-token")
+    header = {"Authorization": "Bearer s3cret-token"}
+    assert json.loads(server.mcp_config_json())["mcpServers"][SERVER_NAME]["headers"] == header
+    external = json.loads(server.external_config_json())["mcpServers"][EXTERNAL_NAME]
+    assert external == {"type": "http", "url": server.url, "headers": header}
+    assert server.claude_command() == (
+        f"claude mcp add --transport http {EXTERNAL_NAME} {server.url} "
+        "--header 'Authorization: Bearer s3cret-token'"
+    )
+    assert "headers" not in json.loads(_server().mcp_config_json())["mcpServers"][SERVER_NAME]
+    assert not server.running
+
+
+def test_token_is_made_once_and_can_be_replaced(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from phidler.ai import mcp_server as ms
+
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    token = ms.server_token(settings)
+    assert len(token) >= 32 and ms.server_token(settings) == token
+    assert ms.new_server_token(settings) != token
+    assert ms.server_token(settings) != token
+    assert not ms.autostart_enabled(settings)
+    ms.set_autostart(True, settings)
+    assert ms.autostart_enabled(settings)
+
+
+@pytest.mark.skipif(not ai.mcp_available(), reason="mcp extra not installed")
+def test_server_refuses_requests_without_the_token(qapp):
+    """Over real HTTP: no token and a wrong token get 401; the right one
+    reaches the MCP endpoint and a tool call works."""
+    import urllib.error
+    import urllib.request
+
+    server = _server(token="right-token")
+    server.start()
+    results: dict = {}
+
+    def status(headers):
+        request = urllib.request.Request(
+            server.url, data=b"{}", method="POST",
+            headers={"Content-Type": "application/json", **headers},
+        )
+        try:
+            return urllib.request.urlopen(request, timeout=10).status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def client_thread():
+        import asyncio
+
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        async def run():
+            await asyncio.sleep(0.5)  # let uvicorn bind
+            results["none"] = status({})
+            results["wrong"] = status({"Authorization": "Bearer wrong-token"})
+            headers = {"Authorization": "Bearer right-token"}
+            async with streamablehttp_client(server.url, headers=headers) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    r = await session.call_tool("describe_session", {})
+                    results["text"] = "".join(c.text for c in r.content if c.type == "text")
+
+        try:
+            asyncio.run(run())
+        except Exception as exc:  # noqa: BLE001
+            results["error"] = repr(exc)
+        finally:
+            results["done"] = True
+
+    threading.Thread(target=client_thread, daemon=True).start()
+    deadline = time.time() + 30
+    while not results.get("done") and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert server.running
+    server.stop()
+    assert not server.running  # stop() waits for the thread, freeing the port
+
+    assert results.get("error") is None, results.get("error")
+    assert (results["none"], results["wrong"]) == (401, 401)
+    assert results["text"] == "ok"
+
+
+@pytest.mark.skipif(not ai.mcp_available(), reason="mcp extra not installed")
+def test_mcp_server_dialog_starts_stops_and_replaces_the_token(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    from phidler.ai import mcp_server as ms
+    from phidler.main_window import MainWindow
+
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(ms, "_settings", lambda settings=None: settings if settings is not None else store)
+    monkeypatch.setattr(ms, "DEFAULT_PORT", ms._free_tcp_port())
+
+    win = MainWindow()
+    assert win.mcp_server_action.text() == "MCP Server…"
+    assert win._mcp_server is None  # nothing listens until asked
+    dialog = win._build_mcp_server_dialog()
+    assert "Stopped" in dialog.status_label.text() and dialog.toggle_button.text() == "Start Server"
+    assert not dialog.copy_command_button.isEnabled()
+
+    dialog.toggle_button.click()
+    server = win._mcp_server
+    try:
+        assert server is not None and server.port == ms.DEFAULT_PORT
+        token = ms.server_token()
+        assert server.token == token
+        assert f"Running</b> at {server.url}" in dialog.status_label.text()
+        assert dialog.command_edit.toPlainText() == server.claude_command()
+        assert token in dialog.config_edit.toPlainText()
+        assert dialog.toggle_button.text() == "Stop Server"
+
+        dialog.token_button.click()
+        replaced = win._mcp_server
+        assert replaced is not server and replaced.token != token
+        assert replaced.port == server.port  # same address, so only the token changes for clients
+        assert replaced.token in dialog.command_edit.toPlainText()
+
+        dialog.autostart_check.setChecked(True)
+        assert ms.autostart_enabled()
+    finally:
+        dialog.toggle_button.click()
+    assert win._mcp_server is None and "Stopped" in dialog.status_label.text()
+
+
+def test_mcp_server_dialog_says_what_is_missing(qapp):
+    from phidler.panels.mcp_dialog import McpServerDialog
+
+    dialog = McpServerDialog(
+        unavailable_reason="needs the MCP SDK", get_server=lambda: None, start=lambda: None,
+        stop=lambda: None, new_token=lambda: None, autostart=False, set_autostart=lambda on: None,
+    )
+    assert dialog.status_label.text() == "needs the MCP SDK"
+    assert not dialog.toggle_button.isEnabled() and not dialog.token_button.isEnabled()
+
+
+def test_mcp_server_dialog_reports_a_failed_start(qapp):
+    from phidler.panels.mcp_dialog import McpServerDialog
+
+    def boom():
+        raise RuntimeError("port trouble")
+
+    dialog = McpServerDialog(
+        unavailable_reason=None, get_server=lambda: None, start=boom, stop=lambda: None,
+        new_token=lambda: None, autostart=False, set_autostart=lambda on: None,
+    )
+    dialog.toggle_button.click()
+    assert "Could not start:</b> port trouble" in dialog.status_label.text()
+
+
 # -- canvas selection is visible to the assistant ------------------------------
 
 

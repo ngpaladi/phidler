@@ -344,6 +344,12 @@ so they can be regenerated after future UI changes.
   GUI-equivalent shortcut.
 
   ![Scripting console session placing two components, routing them, and printing a summary](docs/screenshots/console_session.png)
+- **MCP servers** (optional `ai` extra): `phidler-mcp` runs Phidler with no
+  window as an MCP server that a client such as Claude Code starts
+  (`claude mcp add phidler -- phidler-mcp`), with tools to open, inspect,
+  edit, picture, save and export a layout. **File > MCP Server…** instead
+  lets an outside client edit the layout open in the app, on localhost with
+  a token. See the guide's "Using Phidler from an MCP client".
 - **FDTD simulation** (**Simulate > FDTD Simulation…**, a separate
   top-level window, not a dock — needs the optional `fdtd` extras, see
   below): `photonfdtd` (a Yee-grid time-domain engine — a private

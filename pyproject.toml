@@ -16,6 +16,12 @@ dependencies = [
 [project.gui-scripts]
 phidler = "phidler.app:main"
 
+# `phidler-mcp` runs phidler as an MCP server over stdin/stdout, with no
+# window, for an MCP client to start (needs the `ai` extra; it says so if the
+# SDK is missing). A console script: it must own stdout. See phidler.ai.headless.
+[project.scripts]
+phidler-mcp = "phidler.ai.headless:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
@@ -41,7 +47,9 @@ fdtd = [
 # Optional AI assistant: an in-process MCP server exposes phidler's live
 # scripting session, and the Console panel's "Ask Claude" mode drives the
 # Claude Code CLI (`claude`, installed separately) against it — every AI edit
-# runs through the same Python console the user types into. Entirely optional:
+# runs through the same Python console the user types into. The same extra
+# serves outside MCP clients: File > MCP Server… for the running app, and the
+# `phidler-mcp` command for use without it. Entirely optional:
 # without `mcp` (or the `claude` binary) the app runs exactly as before and the
 # AI mode is disabled with an explanatory tooltip. See src/phidler/ai/.
 ai = [

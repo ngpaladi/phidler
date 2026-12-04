@@ -660,14 +660,78 @@ A few things that make it feel less like talking to a black box:
 - **You can ask, not just tell.** "What's placed right now?" or "which ports
   does instance 4 have?" work fine; it reads the live document to answer.
 - **It stays in its lane.** The bridge Claude talks to runs inside the app, on
-  localhost only, and it's handed nothing but Phidler's own tools — placing,
-  routing, running code in the console. It can't reach files on your disk or run
-  shell commands through this.
+  localhost only, and Claude is allowed nothing but Phidler's own tools:
+  describing the layout, and running code in the console. It is told to keep to
+  the layout, and its code scrolls past in the console as it runs.
 
 Its edits are **undoable**, and grouped: one Ctrl+Z reverts everything a single
 Claude message did (all the components it placed and routes it drew), so you can
 let it draft freely and back the whole thing out in one step if it's not what you
 wanted.
+
+## Using Phidler from an MCP client
+
+Phidler speaks the [Model Context Protocol](https://modelcontextprotocol.io), so
+an assistant outside the app — Claude Code in a terminal, Claude Desktop, or any
+other MCP client — can build and edit layouts. There are two servers, for two
+situations. Both need the `ai` extra (`pip install "phidler[ai]"`).
+
+### Without the app: `phidler-mcp`
+
+`phidler-mcp` is a program the client starts itself. It opens no window. It
+holds one layout in memory and gives the client tools to work on it:
+
+| Tool | What it does |
+|---|---|
+| `new_project`, `open_project`, `save_project` | start empty, open a `.phidler` project (or an exported `.py`), save one |
+| `describe_layout` | every instance with its parameters, position and ports, and every route |
+| `list_components`, `component_info` | find components; see one's parameters, size and ports |
+| `place_component`, `move_component`, `set_parameters`, `delete` | edit instances (including arrays) |
+| `add_route`, `add_taper` | connect two ports; put a taper on a port |
+| `undo`, `redo` | step back and forward through the edits |
+| `screenshot` | a picture of the layout, for the assistant to look at |
+| `export_gds`, `export_script` | write the GDS, or a gdsfactory script that rebuilds the layout |
+| `run_python` | run Python against the layout for anything the other tools do not cover |
+
+Register it with Claude Code:
+
+```bash
+claude mcp add phidler -- phidler-mcp
+```
+
+or in any client that takes a JSON configuration:
+
+```json
+{"mcpServers": {"phidler": {"command": "phidler-mcp"}}}
+```
+
+A project file can be given to open at start: `phidler-mcp chip.phidler`. A
+project saved through `save_project` opens in the app like any other.
+
+`run_python` runs code as you, with your access to your files. That is the same
+trust you give any MCP server you install, but it is worth knowing.
+
+### With the app: the layout you have open
+
+**File → MCP Server…** starts a server inside the running app and shows how to
+connect to it. A client connected this way edits the layout on your canvas: its
+changes appear as it makes them, in the Console, and each of its steps is one
+undo. This is the server **Ask Claude** uses; the dialog makes it available to
+other clients too.
+
+The dialog shows the address and a ready-made command, for example:
+
+```bash
+claude mcp add --transport http phidler-app http://127.0.0.1:47800/mcp \
+    --header "Authorization: Bearer <token>"
+```
+
+The server listens on this computer only, and a client must present the token
+shown in the dialog. The token is created once and kept in your settings, so the
+command keeps working across restarts; **New Token** replaces it. Tick **Start
+the server when Phidler starts** to have it running without opening the dialog.
+If port 47800 is taken (a second Phidler window, say) the server takes a free
+port instead, and the dialog shows the address it actually has.
 
 ## FDTD simulation
 
